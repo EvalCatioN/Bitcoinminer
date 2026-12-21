@@ -5,6 +5,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { DIFF1, PoolClient, poolErrorText } from "./src/pool.js";
 import { getNetwork, startNetworkRefresh } from "./src/network.js";
+import { sendWebhook, webhooksEnabled } from "./src/webhooks.js";
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || "127.0.0.1";
@@ -47,8 +48,10 @@ const poolState = {
 let firstJobTimer = null;
 let currentJob = null; // { jobId, receivedAt }
 const totals = { submitted: 0, accepted: 0, rejected: 0 };
-// Estimated mining credit for the current pool session: sum of accepted share difficulties.
-let earnings = { shareWork: 0, sessionStart: Date.now() };
+// Estimated mining credit for the current pool session.
+// shareWork: sum of accepted share difficulties (confirmed by the pool).
+// pendingWork: work done since the last tick by the current hashrate (live estimate).
+let earnings = { shareWork: 0, pendingWork: 0, lastAccrual: Date.now(), sessionStart: Date.now() };
 
 const logs = [];
 let nextLogId = 1;
@@ -230,7 +233,7 @@ function startPool(config) {
   totals.submitted = 0;
   totals.accepted = 0;
   totals.rejected = 0;
-  earnings = { shareWork: 0, sessionStart: Date.now() };
+  earnings = { shareWork: 0, pendingWork: 0, lastAccrual: Date.now(), sessionStart: Date.now() };
   Object.assign(poolState, {
     status: "connecting",
     error: null,
@@ -249,8 +252,11 @@ function startPool(config) {
   const client = new PoolClient(config);
   pool = client;
 
+  let lastStatus = null;
   client.on("state", (s) => {
     if (pool !== client) return;
+    const prevStatus = lastStatus;
+    lastStatus = s.status;
     const hadJob = currentJob !== null;
     Object.assign(poolState, s);
     if (s.status !== "authorized" && hadJob) {
@@ -259,6 +265,24 @@ function startPool(config) {
     }
     broadcastPool();
     broadcastStats();
+
+    // Key events go out as signed webhooks through Svix.
+    if (s.status === "authorized" && prevStatus !== "authorized") {
+      sendWebhook("pool.connected", {
+        host: poolState.host,
+        port: poolState.port,
+        worker: poolState.worker,
+        connectedAt: poolState.connectedAt,
+      });
+    } else if (prevStatus === "authorized" && s.status !== "authorized") {
+      sendWebhook("pool.disconnected", {
+        host: poolState.host,
+        port: poolState.port,
+        worker: poolState.worker,
+        status: s.status,
+        error: s.error || null,
+      });
+    }
 
     // A pool can authorize us and still send no work (wrong coin or wrong port).
     clearTimeout(firstJobTimer);
@@ -353,7 +377,26 @@ function deviceView(c) {
   };
 }
 
+// Hashrate of all devices that are mining right now (H/s).
+function miningHashrate() {
+  let sum = 0;
+  for (const c of clients.values()) if (c.mining) sum += Number(c.hashrate) || 0;
+  return sum;
+}
+
+// Move the work done by the current hashrate into pendingWork.
+// Expected share difficulty = hashes / 2^32 (one difficulty-1 share = 2^32 hashes).
+function accrueWork() {
+  const now = Date.now();
+  const dt = Math.min(10, Math.max(0, (now - earnings.lastAccrual) / 1000));
+  earnings.lastAccrual = now;
+  if (!pool || pool.status !== "authorized") return;
+  const rate = miningHashrate();
+  if (rate > 0) earnings.pendingWork += (rate * dt) / 4294967296;
+}
+
 function snapshot() {
+  accrueWork();
   const devices = [...clients.values()].map(deviceView).sort((a, b) => a.connectedAt - b.connectedAt);
   const hashrate = devices.reduce((sum, d) => sum + d.hashrate, 0);
   return {
@@ -368,7 +411,7 @@ function snapshot() {
       devicesOnline: devices.length,
       devicesMining: devices.filter((d) => d.mining).length,
     },
-    earnings: { shareWork: earnings.shareWork, sessionStart: earnings.sessionStart },
+    earnings: { shareWork: earnings.shareWork, pendingWork: earnings.pendingWork, sessionStart: earnings.sessionStart },
     network: getNetwork(),
     devices,
   };
@@ -436,8 +479,12 @@ function handleShare(c, msg) {
     const errText = ok ? null : poolErrorText(resp?.error) || "Rejected by pool";
     const stillHere = clients.get(c.id) === c;
     if (ok) {
+      accrueWork();
       totals.accepted++;
+      // Move this work from the live "in progress" part to the accepted part,
+      // so the shown total does not jump.
       earnings.shareWork += acceptedDifficulty;
+      earnings.pendingWork = Math.max(0, earnings.pendingWork - acceptedDifficulty);
       if (stillHere) c.sharesAccepted++;
       addLog("accepted", `Share accepted from ${c.name} (job ${jobId}, nonce ${nonce})`);
     } else {
@@ -537,6 +584,7 @@ function onMessage(ws, raw) {
         addLog("pool", `Payout address set to ${address}`);
         broadcastPool();
         broadcastStats();
+        sendWebhook("payout.updated", { address });
       }
       break;
     }
@@ -594,6 +642,7 @@ function onMessage(ws, raw) {
       addLog("pool", "Admin password set. Pool settings and the payout address are now locked.");
       broadcastPool();
       broadcastStats();
+      sendWebhook("admin.password_set", {});
       send(ws, { type: "adminAuth", ok: true, token, created: true });
       break;
     }
@@ -697,6 +746,7 @@ try {
 }
 
 console.log(`Collective miner is running at http://${HOST}:${server.port}`);
+console.log(webhooksEnabled() ? "Svix webhooks are on." : "Svix webhooks are off. Set SVIX_API_KEY to turn them on.");
 if (HOST === "127.0.0.1" || HOST === "localhost") {
   console.log("Only this computer can open it. Use HOST=0.0.0.0 to let other devices on your network join.");
 }

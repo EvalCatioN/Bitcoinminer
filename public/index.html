@@ -131,14 +131,15 @@
     <section class="card payout-card" aria-label="Mined bitcoin and payout">
       <div class="card-head">
         <h2>Mined bitcoin &amp; payout</h2>
-        <span class="hint">Estimate from accepted shares · the pool pays you directly</span>
+        <span class="hint">Live estimate · the pool pays you directly</span>
       </div>
       <div class="payout-grid">
         <div class="earnings">
-          <div class="stat-label">Satoshis mined in this pool session (estimate)</div>
+          <div class="stat-label">Satoshis mined in this pool session (live estimate)</div>
           <div id="estBtc" class="stat-value earn-value">0 sats</div>
           <div id="estUsd" class="earn-usd">≈ $0.00</div>
           <div class="earn-meta">
+            <span id="estPending">Live estimate starts when the pool is connected and a device mines.</span>
             <span id="estShares">0 accepted shares in this pool session</span>
             <span id="estNetwork">Loading network data…</span>
           </div>

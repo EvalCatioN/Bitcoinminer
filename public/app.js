@@ -150,7 +150,7 @@ let pool = { status: "idle", error: null, host: null, port: null, worker: null, 
 let admin = { locked: false, fromEnv: false, token: sessionGet("cm.adminToken", "") };
 let totals = { submitted: 0, accepted: 0, rejected: 0, hashrate: 0, devicesOnline: 0, devicesMining: 0 };
 let devices = [];
-let earnings = { shareWork: 0, sessionStart: null };
+let earnings = { shareWork: 0, pendingWork: 0, sessionStart: null };
 let network = { difficulty: null, blockHeight: null, blockReward: null, btcPrice: null, updatedAt: null, error: null };
 let currentJobSummary = null;
 let currentJob = null;
@@ -757,12 +757,26 @@ function fmtNetworkDifficulty(d) {
   return d.toLocaleString("en-US", { maximumFractionDigits: 0 });
 }
 
-// Expected BTC for this session's accepted shares: share difficulty / network difficulty * block reward.
-function estimateBtc() {
-  const work = Number(earnings.shareWork) || 0;
+// Expected BTC for some work: work / network difficulty * block reward.
+function workToBtc(work) {
   const difficulty = Number(network.difficulty) || 0;
   const reward = Number(network.blockReward) || 0;
-  return difficulty > 0 && reward > 0 ? (work / difficulty) * reward : 0;
+  return difficulty > 0 && reward > 0 ? ((Number(work) || 0) / difficulty) * reward : 0;
+}
+
+// Work the pool has accepted so far in this pool session.
+function confirmedBtc() {
+  return workToBtc(earnings.shareWork);
+}
+
+// Work done since the last tick by the current hashrate (live estimate).
+function pendingBtc() {
+  return workToBtc(earnings.pendingWork);
+}
+
+// Live estimate: accepted work + work in progress.
+function estimateBtc() {
+  return workToBtc((Number(earnings.shareWork) || 0) + (Number(earnings.pendingWork) || 0));
 }
 
 function thresholdSats() {
@@ -830,6 +844,10 @@ function renderEarnings() {
 
   const accepted = Number(totals.accepted) || 0;
   $("estShares").textContent = `${accepted} accepted share${accepted === 1 ? "" : "s"} in this pool session`;
+  const mining = pool.status === "authorized" && (Number(totals.hashrate) || 0) > 0;
+  $("estPending").textContent = mining
+    ? `Live: ${fmtSats(confirmedBtc())} from accepted shares + ${fmtSats(pendingBtc())} in progress at ${fmtHashrate(totals.hashrate)}`
+    : "Live estimate starts when the pool is connected and a device mines.";
 
   if (difficulty > 0 && reward > 0 && price > 0) {
     $("estNetwork").textContent =
