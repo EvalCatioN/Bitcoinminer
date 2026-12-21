@@ -8,3 +8,18 @@ services:
     envVars:
       - key: HOST
         value: 0.0.0.0
+      - key: ADMIN_PASSWORD
+        sync: false
+      # Optional: let the server connect to the pool by itself at start,
+      # so the link works for visitors even when the admin is offline.
+      # Add these in the Render dashboard (Environment) if you want that.
+      # - key: POOL_HOST
+      #   sync: false
+      # - key: POOL_PORT
+      #   sync: false
+      # - key: POOL_WORKER
+      #   sync: false
+      # - key: POOL_PASSWORD
+      #   sync: false
+      # - key: PAYOUT_ADDRESS
+      #   sync: false

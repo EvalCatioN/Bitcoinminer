@@ -52,6 +52,27 @@
           <h2>Pool connection</h2>
           <span class="hint">Shared by every connected device</span>
         </div>
+        <div id="adminBar" class="admin-bar">
+          <div id="adminLoginRow" class="admin-row" hidden>
+            <label class="field field-grow">
+              <span>Admin password</span>
+              <input id="inAdminPass" type="password" placeholder="Enter the admin password" autocomplete="off" spellcheck="false">
+            </label>
+            <button id="btnAdminLogin" class="btn btn-ghost" type="button">Unlock settings</button>
+          </div>
+          <div id="adminSetupRow" class="admin-row" hidden>
+            <label class="field field-grow">
+              <span>Set admin password</span>
+              <input id="inNewAdminPass" type="password" placeholder="At least 6 characters" autocomplete="off" spellcheck="false">
+            </label>
+            <button id="btnAdminSet" class="btn btn-ghost" type="button">Lock settings</button>
+          </div>
+          <div id="adminActiveRow" class="admin-row" hidden>
+            <span class="pill pill-ok"><span class="dot"></span><span>Admin mode</span></span>
+            <button id="btnAdminLogout" class="btn btn-ghost" type="button">Lock settings</button>
+          </div>
+          <span id="adminMsg" class="form-msg" role="status"></span>
+        </div>
         <form id="poolForm" autocomplete="off">
           <div class="field-row">
             <label class="field field-grow">
@@ -76,6 +97,7 @@
             <span id="formMsg" class="form-msg" role="status"></span>
           </div>
         </form>
+        <p id="poolLockNote" class="note lock-note" hidden>Pool host, port and worker name are locked by the admin. You can still press Start mining and join with the settings the admin chose.</p>
         <p class="note">The pool pays the worker name, so use your own Bitcoin address. The pool must accept Stratum TCP. Enter the worker name in the format the pool asks for (for example <code>address.worker</code>).</p>
       </article>
 
@@ -147,7 +169,7 @@
               <button id="btnCopyRequest" class="btn btn-ghost" type="button">Copy payout details</button>
             </div>
           </div>
-          <p class="note">This app never holds coins and cannot send a payout itself. For an on-chain address, press <strong>Use for pool payout</strong> to put it in the worker name; the pool then pays that address. A Lightning address stays saved here and works only if your pool pays to Lightning. The manual payout button only checks your estimate against your threshold and saves a request. Your pool makes the real payment on its website.</p>
+          <p class="note">This app never holds coins and cannot send a payout itself. For an on-chain address, press <strong>Use for pool payout</strong> to put it in the worker name; the pool then pays that address. A Lightning address stays saved here and works only if your pool pays to Lightning. The manual payout button only checks your estimate against your threshold and saves a request. Your pool makes the real payment on its website. When the admin lock is on, only the admin can change the payout address.</p>
         </form>
       </div>
     </section>

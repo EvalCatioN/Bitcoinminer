@@ -11,7 +11,6 @@ const STORE = {
   password: "cm.password",
   threads: "cm.threads",
   mining: "cm.mining",
-  payout: "cm.payout",
   threshold: "cm.threshold",
   request: "cm.payoutRequest",
 };
@@ -30,6 +29,23 @@ function storeSet(key, value) {
     localStorage.setItem(key, String(value));
   } catch {
     /* storage can be blocked; the app still works for this session */
+  }
+}
+
+function sessionGet(key, fallback) {
+  try {
+    const value = sessionStorage.getItem(key);
+    return value === null ? fallback : value;
+  } catch {
+    return fallback;
+  }
+}
+
+function sessionSet(key, value) {
+  try {
+    sessionStorage.setItem(key, String(value));
+  } catch {
+    /* ignore */
   }
 }
 
@@ -129,7 +145,9 @@ let wsTimer = null;
 let myId = null;
 let autoPoolTried = false;
 
-let pool = { status: "idle", error: null, host: null, port: null, worker: null, difficulty: null, target: null };
+let pool = { status: "idle", error: null, host: null, port: null, worker: null, difficulty: null, target: null, payoutAddress: "" };
+// Admin lock: when locked, only the admin can change the pool settings and the payout address.
+let admin = { locked: false, fromEnv: false, token: sessionGet("cm.adminToken", "") };
 let totals = { submitted: 0, accepted: 0, rejected: 0, hashrate: 0, devicesOnline: 0, devicesMining: 0 };
 let devices = [];
 let earnings = { shareWork: 0, sessionStart: null };
@@ -381,6 +399,7 @@ function sendWs(obj) {
 
 function maybeAutoConnectPool() {
   if (autoPoolTried || pool.status !== "idle") return;
+  if (admin.locked && !admin.token) return; // visitors cannot set the pool
   const cfg = savedConfig();
   if (!cfg.host || !cfg.port || !cfg.worker) return;
   autoPoolTried = true;
@@ -390,6 +409,10 @@ function maybeAutoConnectPool() {
 
 function applySnapshot(msg) {
   if (msg.pool) pool = msg.pool;
+  if (msg.admin) {
+    admin.locked = !!msg.admin.locked;
+    admin.fromEnv = !!msg.admin.fromEnv;
+  }
   if (msg.totals) totals = msg.totals;
   if (Array.isArray(msg.devices)) devices = msg.devices;
   if (msg.earnings) earnings = msg.earnings;
@@ -419,11 +442,16 @@ function handleServerMessage(msg) {
       break;
     case "pool": {
       pool = msg.pool || pool;
+      if (msg.admin) {
+        admin.locked = !!msg.admin.locked;
+        admin.fromEnv = !!msg.admin.fromEnv;
+      }
       syncFormFromPool(pool);
       if (pool.status === "authorized") setFormMsg("", false);
       else if (pool.status === "error") setFormMsg(pool.error || "Pool connection failed.", true);
       else if (pool.status === "disconnected") setFormMsg("Pool connection lost. Retrying…", true);
       renderPool();
+      renderAdmin();
       break;
     }
     case "job":
@@ -442,10 +470,43 @@ function handleServerMessage(msg) {
         renderLog();
       }
       break;
-    case "error":
-      setFormMsg(msg.message || "Something went wrong.", true);
-      addLocalLog("error", msg.message || "Something went wrong.");
+    case "adminAuth": {
+      if (msg.ok && msg.token) {
+        admin.token = msg.token;
+        sessionSet("cm.adminToken", msg.token);
+        setAdminMsg(
+          msg.created
+            ? "Admin password set. Pool settings and the payout address are now locked."
+            : "Admin mode on. You can change the pool settings and the payout address.",
+          false
+        );
+        // An idle pool can reconnect with the admin's saved pool settings.
+        autoPoolTried = false;
+        maybeAutoConnectPool();
+      } else if (msg.loggedOut) {
+        admin.token = "";
+        sessionSet("cm.adminToken", "");
+        setAdminMsg("Settings are locked. Enter the admin password to change them.", false);
+      } else {
+        setAdminMsg(msg.error || "Admin sign-in failed.", true);
+      }
+      renderAdmin();
       break;
+    }
+    case "error": {
+      const text = msg.message || "Something went wrong.";
+      if (msg.where === "payout") setPayoutMsg(text, true);
+      else if (msg.where === "admin") setAdminMsg(text, true);
+      else setFormMsg(text, true);
+      // The admin login can expire (for example after a server restart).
+      if (msg.locked && admin.token) {
+        admin.token = "";
+        sessionSet("cm.adminToken", "");
+        renderAdmin();
+      }
+      addLocalLog("error", text);
+      break;
+    }
     default:
       break;
   }
@@ -803,22 +864,59 @@ function setPayoutMsg(text, isError) {
   el.classList.toggle("err", !!isError);
 }
 
+function syncPayoutInput() {
+  const saved = String(pool.payoutAddress || "").trim();
+  const input = $("inPayout");
+  if (document.activeElement !== input && input.value.trim() !== saved) input.value = saved;
+}
+
+// The payout address is kept on the server so the admin decides it for every visitor.
 function renderPayoutSaved() {
-  const saved = storeGet(STORE.payout, "").trim();
+  syncPayoutInput();
+  const saved = String(pool.payoutAddress || "").trim();
+  const lockedForMe = admin.locked && !isAdminOn();
   const el = $("payoutSaved");
   if (!saved) {
-    el.textContent = "No payout address saved yet.";
+    el.textContent = lockedForMe ? "No payout address set by the admin yet." : "No payout address set yet.";
     el.className = "payout-saved";
     return;
   }
   const info = classifyAddress(saved);
   if (info.ok) {
-    el.textContent = `${info.label} saved: ${saved}`;
+    el.textContent = lockedForMe ? `Admin payout address: ${saved}` : `${info.label} saved: ${saved}`;
     el.className = "payout-saved ok";
   } else {
-    el.textContent = `Saved address: ${saved}`;
+    el.textContent = `Payout address: ${saved}`;
     el.className = "payout-saved";
   }
+}
+
+// ------------------------------------------------------------ admin lock ----
+
+function isAdminOn() {
+  return !admin.locked || !!admin.token;
+}
+
+function canEditSettings() {
+  return isAdminOn();
+}
+
+function setAdminMsg(text, isError) {
+  const el = $("adminMsg");
+  el.textContent = text || "";
+  el.classList.toggle("err", !!isError);
+}
+
+function renderAdmin() {
+  const editable = isAdminOn();
+  $("adminLoginRow").hidden = !(admin.locked && !admin.token);
+  $("adminSetupRow").hidden = admin.locked;
+  $("adminActiveRow").hidden = !(admin.locked && !!admin.token);
+  for (const id of ["inHost", "inPort", "inWorker", "inPassword", "btnConnect", "inPayout", "btnSavePayout", "btnUsePayout"]) {
+    $(id).disabled = !editable;
+  }
+  $("poolLockNote").hidden = editable;
+  renderPayoutSaved();
 }
 
 function renderAll() {
@@ -827,6 +925,7 @@ function renderAll() {
   renderEarnings();
   renderLocal();
   renderDevices();
+  renderAdmin();
 }
 
 // ---------------------------------------------------------------- events ----
@@ -845,6 +944,10 @@ function buildThreadOptions() {
 
 $("poolForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
+  if (!canEditSettings()) {
+    setFormMsg("Settings are locked. Enter the admin password to change the pool.", true);
+    return;
+  }
   const cfg = {
     host: $("inHost").value.trim(),
     port: $("inPort").value.trim(),
@@ -867,7 +970,7 @@ $("poolForm").addEventListener("submit", (ev) => {
   storeSet(STORE.port, cfg.port);
   storeSet(STORE.worker, cfg.worker);
   storeSet(STORE.password, cfg.password);
-  if (!sendWs({ type: "setPool", ...cfg })) {
+  if (!sendWs({ type: "setPool", adminToken: admin.token, ...cfg })) {
     setFormMsg("Not connected to the app server yet. Try again in a moment.", true);
     return;
   }
@@ -918,9 +1021,12 @@ $("btnWithdraw").addEventListener("click", () => {
     setReqMsg(`Not yet. You need ${fmtSatsAmount(threshold)}; the estimate is ${fmtSats(btc)}.`, true);
     return;
   }
-  const saved = storeGet(STORE.payout, "").trim();
+  const saved = String(pool.payoutAddress || "").trim();
   if (!saved) {
-    setReqMsg("Save a Bitcoin address first, then press Request payout.", true);
+    setReqMsg(
+      admin.locked ? "The admin has not set a payout address yet." : "Save a Bitcoin address first, then press Request payout.",
+      true
+    );
     return;
   }
   const info = classifyAddress(saved);
@@ -975,45 +1081,106 @@ $("btnShareLink").addEventListener("click", async () => {
 
 $("payoutForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
+  if (!canEditSettings()) {
+    setPayoutMsg("Only the admin can change the payout address.", true);
+    return;
+  }
   const raw = $("inPayout").value.trim();
   const info = classifyAddress(raw);
   if (!info.ok) {
     setPayoutMsg(info.msg, true);
     return;
   }
-  storeSet(STORE.payout, info.address);
+  if (!sendWs({ type: "setPayout", adminToken: admin.token, address: info.address })) {
+    setPayoutMsg("Not connected to the app server yet. Try again in a moment.", true);
+    return;
+  }
   $("inPayout").value = info.address;
-  renderPayoutSaved();
   setPayoutMsg(`${info.label} saved.`, false);
 });
 
 $("btnUsePayout").addEventListener("click", () => {
+  if (!canEditSettings()) {
+    setPayoutMsg("Only the admin can change the worker name.", true);
+    return;
+  }
   const raw = $("inPayout").value.trim();
   const info = classifyAddress(raw);
   if (!info.ok) {
     setPayoutMsg(info.msg, true);
     return;
   }
-  storeSet(STORE.payout, info.address);
+  if (!sendWs({ type: "setPayout", adminToken: admin.token, address: info.address })) {
+    setPayoutMsg("Not connected to the app server yet. Try again in a moment.", true);
+    return;
+  }
   $("inPayout").value = info.address;
-  renderPayoutSaved();
   if (info.kind !== "onchain") {
     setPayoutMsg(`${info.label} saved. Most pools pay on-chain only. Use this address in your pool's own payout settings.`, true);
     return;
   }
   $("inWorker").value = info.address;
   storeSet(STORE.worker, info.address);
-  setPayoutMsg("Copied to the worker field. Press Connect pool to make this your payout address.", false);
+  setPayoutMsg("Saved as the payout address and copied to the worker field. Press Connect pool to apply.", false);
   setFormMsg("Worker name set to your payout address. Press Connect pool to apply.", false);
+});
+
+// ------------------------------------------------------------ admin events ----
+
+$("btnAdminLogin").addEventListener("click", () => {
+  const password = $("inAdminPass").value;
+  if (!password) {
+    setAdminMsg("Enter the admin password.", true);
+    return;
+  }
+  if (!sendWs({ type: "adminLogin", password })) {
+    setAdminMsg("Not connected to the app server yet. Try again in a moment.", true);
+    return;
+  }
+  setAdminMsg("Checking the password…", false);
+});
+
+$("inAdminPass").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    $("btnAdminLogin").click();
+  }
+});
+
+$("btnAdminSet").addEventListener("click", () => {
+  const password = $("inNewAdminPass").value;
+  if (password.length < 6) {
+    setAdminMsg("Use a password with at least 6 characters.", true);
+    return;
+  }
+  if (!sendWs({ type: "adminSetPassword", password })) {
+    setAdminMsg("Not connected to the app server yet. Try again in a moment.", true);
+    return;
+  }
+  setAdminMsg("Saving the password…", false);
+});
+
+$("inNewAdminPass").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    $("btnAdminSet").click();
+  }
+});
+
+$("btnAdminLogout").addEventListener("click", () => {
+  if (!sendWs({ type: "adminLogout", adminToken: admin.token })) {
+    admin.token = "";
+    sessionSet("cm.adminToken", "");
+    renderAdmin();
+    return;
+  }
 });
 
 // ------------------------------------------------------------------ start ----
 
 buildThreadOptions();
 fillForm(savedConfig());
-$("inPayout").value = storeGet(STORE.payout, "");
 $("inThreshold").value = String(thresholdSats());
-renderPayoutSaved();
 renderAll();
 connectWs();
 

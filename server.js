@@ -1,7 +1,8 @@
 // Collective Bitcoin pool miner: one shared Stratum pool connection,
 // many browser devices hashing as Web Workers.
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { DIFF1, PoolClient, poolErrorText } from "./src/pool.js";
 import { getNetwork, startNetworkRefresh } from "./src/network.js";
 
@@ -41,6 +42,7 @@ const poolState = {
   target: null,
   connectedAt: null,
   warn: null,
+  payoutAddress: "",
 };
 let firstJobTimer = null;
 let currentJob = null; // { jobId, receivedAt }
@@ -51,6 +53,90 @@ let earnings = { shareWork: 0, sessionStart: Date.now() };
 const logs = [];
 let nextLogId = 1;
 const MAX_LOGS = 100;
+
+// ----------------------------------------------------------- admin lock ----
+// The admin password locks the pool settings and the payout address.
+// ADMIN_PASSWORD on the host wins. On a local computer the password is stored
+// as a salted hash in .data/admin.json. Without a password the settings are open.
+const DATA_DIR = join(import.meta.dir, ".data");
+const ADMIN_FILE = join(DATA_DIR, "admin.json");
+let adminRecord = null; // { salt, hash }
+let adminFromEnv = false;
+const adminSessions = new Map(); // token -> expiresAt
+const ADMIN_TTL = 12 * 60 * 60 * 1000;
+const loginFails = new Map(); // clientId -> { count, until }
+
+function hashAdminPassword(password, saltHex) {
+  return scryptSync(String(password), Buffer.from(saltHex, "hex"), 32).toString("hex");
+}
+
+function setAdminPassword(password, persist) {
+  const salt = randomBytes(16).toString("hex");
+  adminRecord = { salt, hash: hashAdminPassword(password, salt) };
+  if (persist) {
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(ADMIN_FILE, JSON.stringify(adminRecord), { mode: 0o600 });
+  }
+}
+
+function checkAdminPassword(password) {
+  if (!adminRecord) return false;
+  const a = Buffer.from(hashAdminPassword(password, adminRecord.salt), "hex");
+  const b = Buffer.from(adminRecord.hash, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function adminLocked() {
+  return adminRecord !== null;
+}
+
+function adminView() {
+  return { locked: adminLocked(), fromEnv: adminFromEnv };
+}
+
+function newAdminToken() {
+  const token = randomBytes(24).toString("hex");
+  adminSessions.set(token, Date.now() + ADMIN_TTL);
+  return token;
+}
+
+function isAdmin(msg) {
+  const token = msg && typeof msg.adminToken === "string" ? msg.adminToken : "";
+  if (!token) return false;
+  const expires = adminSessions.get(token);
+  if (!expires) return false;
+  if (expires <= Date.now()) {
+    adminSessions.delete(token);
+    return false;
+  }
+  adminSessions.set(token, Date.now() + ADMIN_TTL);
+  return true;
+}
+
+function requireAdmin(c, msg, where) {
+  if (!adminLocked() || isAdmin(msg)) return true;
+  send(c.ws, {
+    type: "error",
+    where,
+    locked: true,
+    message: "Pool settings and the payout address are locked. Only the admin can change them.",
+  });
+  return false;
+}
+
+if (process.env.ADMIN_PASSWORD) {
+  setAdminPassword(process.env.ADMIN_PASSWORD, false);
+  adminFromEnv = true;
+} else if (existsSync(ADMIN_FILE)) {
+  try {
+    const rec = JSON.parse(readFileSync(ADMIN_FILE, "utf8"));
+    if (rec && typeof rec.salt === "string" && typeof rec.hash === "string") {
+      adminRecord = { salt: rec.salt, hash: rec.hash };
+    }
+  } catch {
+    /* ignore a bad file; treat the server as not locked */
+  }
+}
 
 // -------------------------------------------------------------- helpers ----
 
@@ -128,6 +214,7 @@ function broadcastPool() {
   broadcast({
     type: "pool",
     pool: { ...poolState },
+    admin: adminView(),
     targetWords: targetToWords(poolState.target),
   });
 }
@@ -271,6 +358,7 @@ function snapshot() {
   const hashrate = devices.reduce((sum, d) => sum + d.hashrate, 0);
   return {
     pool: { ...poolState },
+    admin: adminView(),
     job: currentJob ? { jobId: currentJob.jobId, receivedAt: currentJob.receivedAt } : null,
     totals: {
       submitted: totals.submitted,
@@ -418,6 +506,7 @@ function onMessage(ws, raw) {
       break;
     }
     case "setPool": {
+      if (!requireAdmin(c, msg, "pool")) break;
       const cfg = parsePoolConfig(msg);
       if (cfg.error) {
         send(ws, { type: "error", message: cfg.error });
@@ -434,6 +523,83 @@ function onMessage(ws, raw) {
         break;
       }
       startPool(cfg);
+      break;
+    }
+    case "setPayout": {
+      if (!requireAdmin(c, msg, "payout")) break;
+      const address = String(msg.address ?? "").trim();
+      if (!address || address.length > 200 || /[\s\u0000-\u001f]/.test(address)) {
+        send(ws, { type: "error", where: "payout", message: "Enter a valid Bitcoin address." });
+        break;
+      }
+      if (poolState.payoutAddress !== address) {
+        poolState.payoutAddress = address;
+        addLog("pool", `Payout address set to ${address}`);
+        broadcastPool();
+        broadcastStats();
+      }
+      break;
+    }
+    case "adminLogin": {
+      const now = Date.now();
+      const fail = loginFails.get(c.id);
+      if (fail && fail.until > now) {
+        send(ws, { type: "adminAuth", ok: false, error: "Too many wrong tries. Wait 30 seconds and try again." });
+        break;
+      }
+      if (!adminLocked()) {
+        send(ws, { type: "adminAuth", ok: false, error: "No admin password is set on the server." });
+        break;
+      }
+      if (!checkAdminPassword(String(msg.password ?? ""))) {
+        const count = ((fail && fail.count) || 0) + 1;
+        if (count >= 5) loginFails.set(c.id, { count: 0, until: now + 30000 });
+        else loginFails.set(c.id, { count, until: 0 });
+        send(ws, { type: "adminAuth", ok: false, error: "Wrong admin password." });
+        break;
+      }
+      loginFails.delete(c.id);
+      const token = newAdminToken();
+      addLog("pool", "Admin unlocked the settings.");
+      send(ws, { type: "adminAuth", ok: true, token });
+      break;
+    }
+    case "adminSetPassword": {
+      if (adminLocked()) {
+        send(ws, {
+          type: "adminAuth",
+          ok: false,
+          error: adminFromEnv
+            ? "The admin password is set by the ADMIN_PASSWORD variable on the server."
+            : "An admin password is already set.",
+        });
+        break;
+      }
+      const password = String(msg.password ?? "");
+      if (password.length < 6) {
+        send(ws, { type: "adminAuth", ok: false, error: "Use a password with at least 6 characters." });
+        break;
+      }
+      if (password.length > 200) {
+        send(ws, { type: "adminAuth", ok: false, error: "The password is too long." });
+        break;
+      }
+      try {
+        setAdminPassword(password, true);
+      } catch {
+        send(ws, { type: "adminAuth", ok: false, error: "Could not save the password on the server." });
+        break;
+      }
+      const token = newAdminToken();
+      addLog("pool", "Admin password set. Pool settings and the payout address are now locked.");
+      broadcastPool();
+      broadcastStats();
+      send(ws, { type: "adminAuth", ok: true, token, created: true });
+      break;
+    }
+    case "adminLogout": {
+      if (typeof msg.adminToken === "string") adminSessions.delete(msg.adminToken);
+      send(ws, { type: "adminAuth", ok: false, loggedOut: true });
       break;
     }
     case "minerStats": {
@@ -457,8 +623,29 @@ function onClose(ws) {
   const c = clients.get(ws.data.id);
   if (!c) return;
   clients.delete(c.id);
+  loginFails.delete(c.id);
   addLog("device", `${c.name} left the collective`);
   broadcastStats();
+}
+
+// Optional server-side settings for a public host: when these variables are set,
+// the server connects to the pool by itself, so visitors can mine without the admin online.
+function startFromEnv() {
+  const payout = String(process.env.PAYOUT_ADDRESS ?? "").trim();
+  if (payout && payout.length <= 200 && !/[\s\u0000-\u001f]/.test(payout)) poolState.payoutAddress = payout;
+  const raw = {
+    host: process.env.POOL_HOST,
+    port: process.env.POOL_PORT,
+    worker: process.env.POOL_WORKER,
+    password: process.env.POOL_PASSWORD || "x",
+  };
+  if (!raw.host && !raw.port && !raw.worker) return;
+  const cfg = parsePoolConfig(raw);
+  if (cfg.error) {
+    console.error("Pool settings from environment variables are not valid: " + cfg.error);
+    return;
+  }
+  startPool(cfg);
 }
 
 // --------------------------------------------------------------- server ----
@@ -517,6 +704,9 @@ if (HOST === "127.0.0.1" || HOST === "localhost") {
 setInterval(() => {
   if (clients.size > 0) broadcastStats();
 }, 1500);
+
+// Pool and payout settings from environment variables (public deployment).
+startFromEnv();
 
 // Live network difficulty, block reward and BTC price for the earnings estimate.
 startNetworkRefresh();

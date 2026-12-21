@@ -980,6 +980,56 @@ table.devices {
   display: none;
 }
 
+/* ---------- admin lock ---------- */
+
+.admin-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-soft);
+  background: var(--panel-soft);
+}
+
+.admin-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.admin-row[hidden] {
+  display: none;
+}
+
+.admin-row .field {
+  flex: 1 1 190px;
+}
+
+.admin-row .pill {
+  align-self: center;
+}
+
+.admin-bar .form-msg {
+  min-height: 0;
+}
+
+.lock-note {
+  color: var(--muted);
+}
+
+input:disabled,
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+input:disabled:hover {
+  border-color: var(--line);
+}
+
 @media (max-width: 960px) {
   .payout-grid {
     grid-template-columns: 1fr;
