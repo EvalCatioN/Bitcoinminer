@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: collective-bitcoin-miner
+    runtime: node
+    plan: free
+    buildCommand: bun install
+    startCommand: bun server.js
+    envVars:
+      - key: HOST
+        value: 0.0.0.0

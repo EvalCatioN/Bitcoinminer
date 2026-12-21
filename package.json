@@ -1,0 +1,10 @@
+{
+  "name": "collective-bitcoin-miner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bitcoin Stratum pool miner that combines the CPU power of every connected browser device.",
+  "type": "module",
+  "scripts": {
+    "start": "bun server.js"
+  }
+}

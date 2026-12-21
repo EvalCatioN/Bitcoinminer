@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Collective · Bitcoin Pool Miner</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="banner" class="banner" hidden>Lost the connection to the app server. Reconnecting…</div>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">₿</div>
+      <div>
+        <h1>Collective</h1>
+        <p>Browser-based Bitcoin pool miner</p>
+      </div>
+    </div>
+    <div id="poolPill" class="pill pill-idle"><span class="dot"></span><span id="poolPillText">Pool not set</span></div>
+  </header>
+
+  <main class="container">
+    <section class="stats-grid" aria-label="Collective summary">
+      <article class="stat-card stat-hero">
+        <div class="stat-label">Collective hashrate</div>
+        <div id="statHashrate" class="stat-value">0 H/s</div>
+        <div id="statHashrateSub" class="stat-sub">No devices connected yet</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-label">Devices online</div>
+        <div id="statDevices" class="stat-value">0</div>
+        <div id="statDevicesSub" class="stat-sub">0 mining now</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-label">Shares accepted</div>
+        <div id="statShares" class="stat-value">0</div>
+        <div id="statSharesSub" class="stat-sub">0 rejected</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-label">Share difficulty</div>
+        <div id="statDifficulty" class="stat-value">—</div>
+        <div id="statJob" class="stat-sub">Waiting for a pool job</div>
+      </article>
+    </section>
+
+    <section class="two-col">
+      <article class="card pool-card">
+        <div class="card-head">
+          <h2>Pool connection</h2>
+          <span class="hint">Shared by every connected device</span>
+        </div>
+        <form id="poolForm" autocomplete="off">
+          <div class="field-row">
+            <label class="field field-grow">
+              <span>Pool host</span>
+              <input id="inHost" name="host" placeholder="solo.ckpool.org" spellcheck="false" autocapitalize="none">
+            </label>
+            <label class="field field-port">
+              <span>Port</span>
+              <input id="inPort" name="port" inputmode="numeric" placeholder="3333" spellcheck="false">
+            </label>
+          </div>
+          <label class="field">
+            <span>Worker name</span>
+            <input id="inWorker" name="worker" placeholder="Your Bitcoin address, or address.device" spellcheck="false" autocapitalize="none">
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="inPassword" name="password" placeholder="x" spellcheck="false" autocapitalize="none">
+          </label>
+          <div class="form-actions">
+            <button id="btnConnect" class="btn btn-primary" type="submit">Connect pool</button>
+            <span id="formMsg" class="form-msg" role="status"></span>
+          </div>
+        </form>
+        <p class="note">The pool pays the worker name, so use your own Bitcoin address. The pool must accept Stratum TCP. Enter the worker name in the format the pool asks for (for example <code>address.worker</code>).</p>
+      </article>
+
+      <article class="card device-card">
+        <div class="card-head">
+          <h2>This device</h2>
+          <span id="myName" class="hint">…</span>
+        </div>
+        <div class="local-hash">
+          <div>
+            <div class="stat-label">Your hashrate</div>
+            <div id="myHashrate" class="stat-value">0 H/s</div>
+          </div>
+          <span id="myStatus" class="badge badge-idle">Idle</span>
+        </div>
+        <div class="device-controls">
+          <label class="field">
+            <span>CPU threads (Web Workers)</span>
+            <select id="selThreads"></select>
+          </label>
+          <button id="btnMine" class="btn btn-primary btn-lg" type="button">Start mining</button>
+        </div>
+        <div class="my-shares">
+          <div><span class="stat-label">Accepted</span><strong id="myAccepted">0</strong></div>
+          <div><span class="stat-label">Rejected</span><strong id="myRejected">0</strong></div>
+        </div>
+        <p id="myHint" class="note">Connect a pool, then start mining. Each tab or device that opens this page joins the collective.</p>
+      </article>
+    </section>
+
+    <section class="card payout-card" aria-label="Mined bitcoin and payout">
+      <div class="card-head">
+        <h2>Mined bitcoin &amp; payout</h2>
+        <span class="hint">Estimate from accepted shares · the pool pays you directly</span>
+      </div>
+      <div class="payout-grid">
+        <div class="earnings">
+          <div class="stat-label">Satoshis mined in this pool session (estimate)</div>
+          <div id="estBtc" class="stat-value earn-value">0 sats</div>
+          <div id="estUsd" class="earn-usd">≈ $0.00</div>
+          <div class="earn-meta">
+            <span id="estShares">0 accepted shares in this pool session</span>
+            <span id="estNetwork">Loading network data…</span>
+          </div>
+        </div>
+        <form id="payoutForm" class="payout-box" autocomplete="off">
+          <label class="field">
+            <span>Payout address · Bitcoin or Lightning</span>
+            <input id="inPayout" name="payout" placeholder="bc1… / 1… / 3…  or  lnbc… / name@domain" spellcheck="false" autocapitalize="none">
+          </label>
+          <div class="form-actions">
+            <button id="btnSavePayout" class="btn btn-primary" type="submit">Save address</button>
+            <button id="btnUsePayout" class="btn btn-ghost" type="button">Use for pool payout</button>
+          </div>
+          <div id="payoutSaved" class="payout-saved">No payout address saved yet.</div>
+          <span id="payoutMsg" class="form-msg" role="status"></span>
+          <div class="payout-manual">
+            <label class="field">
+              <span>Manual payout threshold (satoshis)</span>
+              <input id="inThreshold" name="threshold" inputmode="numeric" placeholder="1000" spellcheck="false" autocapitalize="none">
+            </label>
+            <div class="manual-row">
+              <button id="btnWithdraw" class="btn btn-primary" type="button" disabled>Request payout</button>
+              <span id="thresholdStatus" class="form-msg" role="status"></span>
+            </div>
+            <span id="reqMsg" class="form-msg" role="status"></span>
+            <div id="payoutRequest" class="payout-request" hidden>
+              <div id="requestText" class="payout-saved"></div>
+              <button id="btnCopyRequest" class="btn btn-ghost" type="button">Copy payout details</button>
+            </div>
+          </div>
+          <p class="note">This app never holds coins and cannot send a payout itself. For an on-chain address, press <strong>Use for pool payout</strong> to put it in the worker name; the pool then pays that address. A Lightning address stays saved here and works only if your pool pays to Lightning. The manual payout button only checks your estimate against your threshold and saves a request. Your pool makes the real payment on its website.</p>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Devices in the collective</h2>
+        <span id="deviceCount" class="hint">0 connected</span>
+      </div>
+      <div class="table-wrap">
+        <table class="devices">
+          <thead>
+            <tr>
+              <th>Device</th>
+              <th>Status</th>
+              <th class="num">Hashrate</th>
+              <th class="num">Threads</th>
+              <th class="num">Shares ✓ / ✗</th>
+              <th>Connected</th>
+            </tr>
+          </thead>
+          <tbody id="deviceRows">
+            <tr><td colspan="6" class="empty">No devices connected yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Activity</h2>
+        <button id="btnShareLink" class="btn btn-ghost btn-sm" type="button">Copy link for other devices</button>
+      </div>
+      <div id="log" class="log" role="log" aria-live="polite"></div>
+    </section>
+
+    <footer class="foot">
+      <p>Every connected browser hashes on its own CPU and sends valid shares to the shared pool. Browser hashing earns very little and uses real power, so keep devices cool and on power. A pool only credits shares that meet its difficulty; when the pool raises difficulty, shares get rarer.</p>
+    </footer>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
