@@ -10,6 +10,9 @@ services:
         value: 0.0.0.0
       - key: ADMIN_PASSWORD
         sync: false
+      # Optional: send pool events as signed webhooks through Svix.
+      # - key: SVIX_API_KEY
+      #   sync: false
       # Optional: let the server connect to the pool by itself at start,
       # so the link works for visitors even when the admin is offline.
       # Add these in the Render dashboard (Environment) if you want that.

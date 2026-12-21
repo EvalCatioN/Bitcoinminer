@@ -6,5 +6,8 @@
   "type": "module",
   "scripts": {
     "start": "bun server.js"
+  },
+  "dependencies": {
+    "svix": "2.11.2"
   }
 }
