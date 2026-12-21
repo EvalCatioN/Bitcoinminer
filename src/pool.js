@@ -51,6 +51,8 @@ export class PoolClient {
     this.config = config; // { host, port, worker, password }
     this.autoReconnect = opts.autoReconnect !== false;
     this.reconnectDelay = opts.reconnectDelay ?? 5000;
+    this.connectTimeout = opts.connectTimeout ?? 15000;
+    this.connectTimer = null;
 
     this.socket = null;
     this.buffer = "";
@@ -115,6 +117,8 @@ export class PoolClient {
   }
 
   fail(message, socket) {
+    clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     this.fatal = true;
     this.error = message;
     this.jobs.clear();
@@ -161,8 +165,25 @@ export class PoolClient {
     socket.setNoDelay?.(true);
     socket.setKeepAlive?.(true, 30000);
 
+    // Some hosts or ports drop the connection attempt without an answer.
+    // Give up after a while so the app shows an error and retries.
+    this.connectTimer = setTimeout(() => {
+      if (this.socket !== socket || this.connectedAt !== null) return;
+      this.connectTimer = null;
+      const secs = Math.round(this.connectTimeout / 1000);
+      this.error = `Connection timed out after ${secs} s`;
+      this.log(`${host}:${port} did not answer in ${secs} s. Check the host and the port.`, "error");
+      try {
+        socket.destroy();
+      } catch {
+        /* ignore */
+      }
+    }, this.connectTimeout);
+
     socket.on("connect", () => {
       if (this.socket !== socket) return;
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
       this.connectedAt = Date.now();
       this.log(`Connected to ${host}:${port}`);
 
@@ -218,6 +239,8 @@ export class PoolClient {
 
     socket.on("close", () => {
       if (this.socket !== socket) return;
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
       this.socket = null;
       this.connectedAt = null;
       this.failPending("Connection to pool closed");
@@ -227,6 +250,8 @@ export class PoolClient {
   }
 
   handleDisconnect(message, noRetry) {
+    clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     this.jobs.clear();
     this.extranonce1 = null;
     if (noRetry) {
@@ -368,6 +393,8 @@ export class PoolClient {
 
   close() {
     this.closedByUser = true;
+    clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     const socket = this.socket;
